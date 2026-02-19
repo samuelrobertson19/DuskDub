@@ -1,0 +1,21 @@
+# Build artifacts
+build/
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+*.d
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+
+# macOS
+.DS_Store
+
+# VSCode
+.vscode/
+
+# Example File
+AudioPassthru.cpp
