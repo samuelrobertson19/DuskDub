@@ -186,7 +186,7 @@ public:
 
     void SetBloom(float b)
     {
-        bloom_ = DspClamp(b, 0.0f, 1.0f);
+        bloom_ = fmaxf(b, 0.0f);
         UpdateBloomGain_();
     }
 
@@ -228,10 +228,15 @@ private:
 
     void UpdateBloomGain_()
     {
-        const float permission = 0.80f + 0.20f * bloom_;
-        g_effective_ = g_base_ * permission;
-        if(g_effective_ > 0.95f)
-            g_effective_ = 0.95f;
+        float delta = (bloom_ - 1.0f) * 0.5f;
+        float g = g_base_ + delta;
+
+        if(g < 0.4f)
+            g = 0.4f;
+        if(g > 0.95f)
+            g = 0.95f;
+
+        g_effective_ = g;
     }
 
     enum

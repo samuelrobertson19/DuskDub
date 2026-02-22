@@ -6,8 +6,8 @@ void EnvelopeFollower::Init(float sample_rate)
 {
     sample_rate_ = sample_rate > 0.0f ? sample_rate : 48000.0f;
     env_ = 0.0f;
-    SetAttackMs(12.0f);
-    SetReleaseMs(120.0f);
+    SetAttackMs(5.0f);
+    SetReleaseMs(40.0f);
 }
 
 void EnvelopeFollower::SetAttackMs(float attack_ms)

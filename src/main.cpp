@@ -13,6 +13,7 @@
 #include "../dsp/dsp_utils.h"
 
 using namespace daisy;
+using namespace daisy::seed;
 
 static DaisySeed hw;
 static PredelayWithDrift predelay;
@@ -28,6 +29,15 @@ static BloomMod bloom_mod;
 static float base_diffusion = 0.74f;
 static float smoothed_bloom = 1.0f;
 
+// ADC / control layer (block-rate)
+static AdcChannelConfig adc_cfg[3];
+static AnalogControl mix_ctrl;
+static AnalogControl bloom_ctrl;
+static AnalogControl pred_ctrl;
+static Parameter mix_param;
+static Parameter bloom_param;
+static Parameter pred_param;
+
 // Temporary exciter bypass until hardware switch is wired.
 #define EXCITER_ENABLED_DEFAULT 1
 static bool exciter_enabled = (EXCITER_ENABLED_DEFAULT != 0);
@@ -42,7 +52,6 @@ static float wet_ramp_target = 1.0f;
 static float wet_ramp_alpha = 0.0f;
 
 // Final mix & output trim
-static float mix = 0.35f;
 static float output_trim = 0.9f;
 
 // Safe for up to 140 ms at 96kHz
@@ -59,10 +68,33 @@ static constexpr size_t kEarlyBufferSize =
 
 static float early_buffer[kEarlyBufferSize];
 
+
+static void UpdateKnobs_PerBlock(float& mix_01,
+                                 float& bloomDepth_01,
+                                 float& predMacro_01)
+{
+    mix_ctrl.Process();
+    bloom_ctrl.Process();
+    pred_ctrl.Process();
+
+    mix_01 = mix_param.Process();
+    bloomDepth_01 = bloom_param.Process();
+    predMacro_01 = pred_param.Process();
+
+    mix_01 = DspClamp(mix_01, 0.0f, 1.0f);
+    bloomDepth_01 = DspClamp(bloomDepth_01, 0.0f, 1.0f);
+    predMacro_01 = DspClamp(predMacro_01, 0.0f, 1.0f);
+}
+
 void AudioCallback(AudioHandle::InputBuffer in,
                    AudioHandle::OutputBuffer out,
                    size_t size)
 {
+    float mix_01 = 0.0f;
+    float bloomDepth_01 = 0.0f;
+    float predMacro_01 = 0.0f;
+    UpdateKnobs_PerBlock(mix_01, bloomDepth_01, predMacro_01);
+
     float block_bloom_raw = 0.0f;
 
     // First pass: compute block-level bloom
@@ -80,11 +112,16 @@ void AudioCallback(AudioHandle::InputBuffer in,
     smoothed_bloom = bloom_mod.Process(block_bloom_raw);
 
     // Apply bloom modulation for this block
-    tank.SetBloom(smoothed_bloom);
-    float diffusion_amount = base_diffusion + (smoothed_bloom - 0.5f) * 0.06f;
+    const float raw_permission = smoothed_bloom;
+    const float effective_permission =
+        1.0f + bloomDepth_01 * (raw_permission - 1.0f);
+
+    tank.SetBloom(effective_permission);
+    float diffusion_amount =
+        base_diffusion + (effective_permission - 1.0f) * 0.06f;
     diffusion_amount = DspClamp(diffusion_amount, 0.65f, 0.80f);
     diffusion.SetAmount(diffusion_amount);
-    const float exc_scale = 0.7f + 0.3f * smoothed_bloom;
+    const float exc_scale = 0.7f + 0.3f * effective_permission;
 
     // Second pass: audio processing
     for(size_t i = 0; i < size; ++i)
@@ -98,7 +135,12 @@ void AudioCallback(AudioHandle::InputBuffer in,
         float early = early_reflections.Process(pre);
         float diff = diffusion.Process(early);
         float exc = exciter.Process(inL);
-        float x_in = diff + exc * exciter_mix * exc_scale;
+        float injection_scale =
+            1.0f + (effective_permission - 1.0f) * 0.7f;
+        if(injection_scale < 0.5f)
+            injection_scale = 0.5f;
+        float x_in =
+            (diff + exc * exciter_mix * exc_scale) * injection_scale;
         float tank_out = tank.Process(x_in);
 
         float wet = pre + tone.Process(tank_out);
@@ -108,9 +150,7 @@ void AudioCallback(AudioHandle::InputBuffer in,
         wet *= wet_ramp;
 
         const float dry = inL;
-        const float dry_gain = std::cos(mix * 0.5f * M_PI);
-        const float wet_gain = std::sin(mix * 0.5f * M_PI);
-        float mixed = dry * dry_gain + wet * wet_gain;
+        float mixed = dry * (1.0f - mix_01) + wet * mix_01;
         mixed *= output_trim;
         mixed = DspClamp(mixed, -1.0f, 1.0f);
 
@@ -122,8 +162,31 @@ void AudioCallback(AudioHandle::InputBuffer in,
 
 int main(void)
 {
+    hw.Configure();
     hw.Init();
+    // Start logging for println tuning (remove later)
+    //hw.StartLog();
+    //
     float sr = hw.AudioSampleRate();
+    float block_rate = hw.AudioCallbackRate();
+
+    adc_cfg[0].InitSingle(A0);
+    adc_cfg[1].InitSingle(A1);
+    adc_cfg[2].InitSingle(A2);
+    hw.adc.Init(adc_cfg, 3);
+    hw.adc.Start();
+
+    mix_ctrl.Init(hw.adc.GetPtr(0), block_rate, false);
+    bloom_ctrl.Init(hw.adc.GetPtr(1), block_rate, false);
+    pred_ctrl.Init(hw.adc.GetPtr(2), block_rate, false);
+
+    mix_ctrl.SetCoeff(0.02f);
+    bloom_ctrl.SetCoeff(0.02f);
+    pred_ctrl.SetCoeff(0.02f);
+
+    mix_param.Init(mix_ctrl, 0.0f, 1.0f, Parameter::LINEAR);
+    bloom_param.Init(bloom_ctrl, 0.0f, 1.0f, Parameter::LINEAR);
+    pred_param.Init(pred_ctrl, 0.0f, 1.0f, Parameter::LINEAR);
 
     predelay.Init(sr, predelay_buffer, kPredelayBufferSize);
     early_reflections.Init(sr, early_buffer, kEarlyBufferSize);
@@ -155,5 +218,6 @@ int main(void)
 
     hw.StartAudio(AudioCallback);
 
-    while(1) {}
+    while(1) {
+    }
 }
